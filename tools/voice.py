@@ -5,7 +5,8 @@ Picks up lectures whose status is audio_pending (or audio_partial), voices every
 scene that has no audio yet with an Egyptian Arabic neural voice, uploads the mp3
 to the private `lectures` bucket and writes the object key back into the scene.
 
-    object key: {user_id}/{lecture_id}/audio/{scene_id}.mp3
+    object key: audio-cache/{sha256(voice + narration)}.mp3  - one clip per unique
+    line of narration, shared by every student with the same lecture
     scene gets: audio_path = that key, audio_sec = real duration
 
 When every scene has audio the lecture flips to audio_ready. If some scenes could
@@ -18,6 +19,7 @@ Egyptian says them, and the screen keeps the English. Only the words the engine
 mangles get a respelling, and only in the text handed to the engine.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -61,6 +63,37 @@ def sb_patch(path, body):
     req = urllib.request.Request(SUPABASE_URL + path, data=data, headers={**HEADERS, "Prefer": "return=minimal"}, method="PATCH")
     with urllib.request.urlopen(req, timeout=60) as r:
         return r.status
+
+
+def sb_post(path, body):
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        SUPABASE_URL + path,
+        data=data,
+        headers={**HEADERS, "Prefer": "resolution=merge-duplicates,return=minimal"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.status
+
+
+def cache_lookup(key):
+    """Same narration, same voice: the clip already exists, so it costs nothing."""
+    rows = sb_get("/rest/v1/audio_cache?narration_hash=eq." + key + "&select=object_key,seconds")
+    return rows[0] if rows else None
+
+
+def cache_save(key, object_key, seconds):
+    sb_post("/rest/v1/audio_cache", [{
+        "narration_hash": key,
+        "object_key": object_key,
+        "seconds": seconds,
+        "voice": VOICE,
+    }])
+
+
+def narration_key(text):
+    return hashlib.sha256((VOICE + "|" + text).encode("utf-8")).hexdigest()
 
 
 def upload(key, blob):
@@ -221,22 +254,35 @@ def main():
             if not text:
                 log("  %s: empty narration, leaving silent" % scene.get("id"))
                 continue
+            # One clip per unique narration, shared by every student with the same
+            # lecture: the second student's audio costs nothing to produce.
+            hash_key = narration_key(text)
+            hit = cache_lookup(hash_key)
+            if hit:
+                scene["audio_path"] = hit["object_key"]
+                if hit.get("seconds"):
+                    scene["audio_sec"] = float(hit["seconds"])
+                sb_patch("/rest/v1/lectures?id=eq." + lec["id"], {"scenes": scenes})
+                log("  %s: reused %s" % (scene["id"], hit["object_key"]))
+                continue
+
             blob, seconds = voice_scene(text)
             budget -= 1
             if blob is None:
                 log("  %s: could not voice, will retry next run" % scene.get("id"))
                 continue
-            key = "%s/%s/audio/%s.mp3" % (lec["user_id"], lec["id"], scene["id"])
+            object_key = "audio-cache/%s.mp3" % hash_key
             try:
-                upload(key, blob)
+                upload(object_key, blob)
+                cache_save(hash_key, object_key, seconds)
             except Exception as exc:  # noqa: BLE001
                 log("  %s: upload failed: %s" % (scene["id"], exc))
                 continue
-            scene["audio_path"] = key
+            scene["audio_path"] = object_key
             if seconds:
                 scene["audio_sec"] = seconds
             sb_patch("/rest/v1/lectures?id=eq." + lec["id"], {"scenes": scenes})
-            log("  %s: %s (%.1fs)" % (scene["id"], key, seconds or 0))
+            log("  %s: %s (%.1fs)" % (scene["id"], object_key, seconds or 0))
             time.sleep(PAUSE)
 
         voiced = sum(1 for s in scenes if s.get("audio_path"))
