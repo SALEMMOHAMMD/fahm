@@ -1,0 +1,41 @@
+name: voice
+
+# Every lecture that lands in the app is silent until this runs. It picks up any
+# lecture with status audio_pending (or audio_partial), voices the scenes that have
+# no audio yet, uploads them to the lectures bucket and flips the lecture to
+# audio_ready / audio_partial. Roughly one lecture per run; the queue drains on the
+# next tick.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fahm-voice
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the voice engine
+        run: pip install --quiet edge-tts==7.4.3
+
+      - name: Voice the queue
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FAHM_VOICE: ar-EG-SalmaNeural,ar-EG-ShakirNeural
+          FAHM_MAX_LECTURES: "3"
+          FAHM_MAX_SCENES: "40"
+        run: python tools/voice.py
