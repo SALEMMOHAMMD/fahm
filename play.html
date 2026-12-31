@@ -31,6 +31,11 @@
   .hide{display:none}
   table{border-collapse:collapse;width:100%;font-size:14px}
   td,th{border:1px solid var(--line);padding:6px 10px;text-align:right}
+  .steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;width:100%}
+  .steps li{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:17px}
+  .steps li.now{border-color:var(--accent);box-shadow:0 0 0 2px rgba(31,94,255,.12)}
+  .steps .n{min-width:24px;height:24px;border-radius:999px;background:var(--soft);display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--muted)}
+  .steps li.now .n{background:var(--accent);color:#fff}
   .focus{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;min-height:210px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}
   .focus-label{font-size:34px;font-weight:600;direction:ltr;text-align:center;line-height:1.2}
   .focus-sub{font-size:17px;color:var(--muted);text-align:center;max-width:36ch}
@@ -200,6 +205,26 @@ function drawStatement(sc, why) {
   return box;
 }
 
+function drawSteps(st) {
+  const list = el("ol", "steps");
+  (st.items || []).forEach((line, i) => {
+    const li = el("li", i === (st.current || 0) ? "now" : null);
+    li.appendChild(el("span", "n", String(i + 1)));
+    li.appendChild(el("span", null, line));
+    list.appendChild(li);
+  });
+  return list;
+}
+
+function drawDiagram(d) {
+  // A labelled picture: the same layout as a tree, without values or a moving state.
+  const tree = { nodes: (d.nodes || []).map((n) => ({ id: n.id, value: n.label })), edges: d.edges || [], state: {} };
+  const wrap = el("div");
+  wrap.appendChild(drawTree(tree));
+  if (d.caption) wrap.appendChild(el("div", "focus-sub", d.caption));
+  return wrap;
+}
+
 function renderScene() {
   const sc = lecture.scenes[scene];
   const stage = $("#stage");
@@ -212,6 +237,8 @@ function renderScene() {
     if (lines.length) { const p = el("pre"); p.textContent = lines.join("\n"); stage.appendChild(p); drew = true; }
     else { stage.appendChild(drawStatement(sc, "code")); drew = true; }
   }
+  if (v.kind === "steps" && v.steps && (v.steps.items || []).length) { stage.appendChild(drawSteps(v.steps)); drew = true; }
+  if (v.kind === "diagram" && v.diagram && (v.diagram.nodes || []).length) { stage.appendChild(drawDiagram(v.diagram)); drew = true; }
   if (v.kind === "table" && v.table) {
     drew = true;
     const tb = el("table"), hr = el("tr");
