@@ -300,21 +300,17 @@ def build(text, title, subject, lecture_id=None, state=None, t0=None):
     }, None
 
 
-def thin_verdict(text_len, n_chapters, n_scenes, tries):
-    """A fragment is not a lecture. Returns (verdict, partial):
-    ok      - above the floor, finalise normally
-    partial - short source, ship it but mark it
-    retry   - the source can carry a full lecture, plan it again
-    defer   - retried too often, park it so the student sees it is not ready"""
+def thin_verdict(chapters, scenes_by_chapter, tries):
+    """A fragment is not a lecture, so the worker refuses to finalise one.
+    ok     - at least three chapters and every chapter has a scene
+    retry  - park it and plan it again on a later run
+    defer  - tried enough times: fail it with a reason the app can show in Arabic"""
     min_ch = int(os.environ.get("FAHM_MIN_CHAPTERS", "3"))
-    min_sc = int(os.environ.get("FAHM_MIN_SCENES", "9"))
-    if n_chapters >= min_ch and n_scenes >= min_sc:
-        return "ok", False
-    if text_len < int(os.environ.get("FAHM_BIG_SOURCE", "6000")):
-        return "partial", True
-    if tries < 3:
-        return "retry", False
-    return "defer", False
+    chapters = chapters or []
+    empty = [c["id"] for c in chapters if not (scenes_by_chapter.get(c["id"]) or [])]
+    if len(chapters) >= min_ch and not empty:
+        return "ok"
+    return "retry" if tries < 3 else "defer"
 
 
 def main():
@@ -367,26 +363,29 @@ def main():
         if plan["problems"]:
             log("  gate: %d problems, first: %s" % (len(plan["problems"]), plan["problems"][0]))
         tries = int((state or {}).get("thin_tries") or 0) + 1
-        verdict, partial = thin_verdict(len(text), len(plan["chapters"]), len(plan["scenes"]), tries)
+        by_chapter = {}
+        for sc in plan["scenes"]:
+            by_chapter.setdefault(sc.get("chapter_id"), []).append(sc)
+        verdict = thin_verdict(plan["chapters"], by_chapter, tries)
         if verdict != "ok":
-            log("  thin plan: %d chapters, %d scenes (source %d chars, try %d) -> %s"
-                % (len(plan["chapters"]), len(plan["scenes"]), len(text), tries, verdict))
-        if verdict == "retry":
-            # Drop the fragment and plan it again on the next run; never finalise it.
-            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
-                "status": "processing",
-                "error": "thin_plan",
-                "gen_state": {"thin_tries": tries},
-            })
-            continue
-        if verdict == "defer":
-            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
-                "status": "scheduled",
-                "scheduled_for": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1800)),
-                "error": "thin_plan",
-                "gen_state": None,
-            })
-            log("  -> scheduled, not finalising a fragment")
+            log("  below the floor: %d chapters, %d scenes (try %d) -> %s"
+                % (len(plan["chapters"]), len(plan["scenes"]), tries, verdict))
+            if verdict == "retry":
+                # Park it for another pass instead of shipping a fragment.
+                sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
+                    "status": "scheduled",
+                    "scheduled_for": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1800)),
+                    "error": "thin_plan",
+                    "gen_state": {"thin_tries": tries},
+                })
+                log("  -> parked for another pass")
+            else:
+                sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
+                    "status": "failed",
+                    "error": "too_short",
+                    "gen_state": None,
+                })
+                log("  -> failed (too_short)")
             continue
 
         if row.get("source_hash"):
@@ -410,7 +409,6 @@ def main():
             "status": "audio_pending",
             "error": None,
             "gen_state": None,
-            "partial": partial,
         })
         log("  written: %d chapters, %d scenes -> audio_pending" % (len(plan["chapters"]), len(plan["scenes"])))
     return 0
