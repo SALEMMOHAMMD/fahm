@@ -21,6 +21,8 @@
   .lec:last-child{border-bottom:0}
   .stage{position:relative;background:var(--soft);border-radius:20px;min-height:340px;padding:20px;display:flex;flex-direction:column;gap:14px}
   .say{font-size:21px;line-height:1.9}
+  .stage:has(.slide){padding:0;overflow:hidden;background:#faf7f0}
+  .slide{width:100%;height:100%;object-fit:contain;display:block;border-radius:20px}
   .bar{display:flex;gap:8px;align-items:center;margin-top:8px}
   .prog{height:4px;background:var(--line);border-radius:4px;overflow:hidden;flex:1}
   .prog>i{display:block;height:100%;background:var(--accent);width:0}
@@ -230,6 +232,12 @@ function renderScene() {
   const stage = $("#stage");
   stage.innerHTML = "";
   const v = sc.visual || { kind: "statement" };
+  if (sc.image_path) {
+    const img = el("img", "slide");
+    img.alt = "";
+    stage.appendChild(img);
+    signedUrl(sc.image_path).then((u) => { if (u) img.src = u; });
+  }
   let drew = false;
   if (v.kind === "tree" && v.tree) { stage.appendChild(drawTree(v.tree)); drew = true; }
   if (v.kind === "code") {
@@ -247,7 +255,7 @@ function renderScene() {
     (v.table.rows || []).forEach((r) => { const tr = el("tr"); r.forEach((c) => tr.appendChild(el("td", null, c))); tb.appendChild(tr); });
     stage.appendChild(tb);
   }
-  if (!drew) stage.appendChild(drawStatement(sc));
+  if (!drew && !sc.image_path) stage.appendChild(drawStatement(sc));
   if ((sc.on_screen || []).length) {
     const chips = el("div");
     sc.on_screen.forEach((c) => chips.appendChild(el("span", "chip", c)));
@@ -256,7 +264,7 @@ function renderScene() {
   stage.appendChild(el("div", "say", sc.narration));
   const ch = (lecture.chapters || []).find((c) => c.id === sc.chapter_id);
   $("#where").textContent = ch ? ch.title : "";
-  $("#cap").textContent = `مشهد ${scene + 1} من ${lecture.scenes.length}`;
+  $("#cap").textContent = sc.page ? `صفحة ${sc.page}` : "";
   $("#fill").style.width = ((scene + 1) / lecture.scenes.length * 100) + "%";
   $("#prev").disabled = scene === 0;
   $("#next").disabled = scene === lecture.scenes.length - 1;
