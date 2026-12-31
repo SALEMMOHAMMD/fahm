@@ -278,8 +278,12 @@ def voice_scene(text):
 
 
 def drop_processed_sources():
-    """The PDF is only needed until its text is stored. Upload is free; serving is
-    what costs, so once source_text exists the file goes and the bytes stop counting."""
+    """Off by default. This used to delete the uploaded PDF and null the row's
+    source_path, which broke the app: the lecture lost its link to the student's own
+    file. Keeping the upload costs storage, so retention is a product decision, not a
+    side effect of voicing. Set FAHM_DROP_SOURCES=1 to turn it back on."""
+    if os.environ.get("FAHM_DROP_SOURCES") != "1":
+        return
     try:
         rows = sb_get(
             "/rest/v1/lectures?select=id,source_path,source_text&source_path=not.is.null"
@@ -296,7 +300,6 @@ def drop_processed_sources():
         except Exception as exc:  # noqa: BLE001
             log("could not delete %s: %s" % (row["source_path"], exc))
             continue
-        sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"source_path": None})
         log("dropped source file for %s" % row["id"][:8])
 
 
