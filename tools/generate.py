@@ -300,6 +300,23 @@ def build(text, title, subject, lecture_id=None, state=None, t0=None):
     }, None
 
 
+def thin_verdict(text_len, n_chapters, n_scenes, tries):
+    """A fragment is not a lecture. Returns (verdict, partial):
+    ok      - above the floor, finalise normally
+    partial - short source, ship it but mark it
+    retry   - the source can carry a full lecture, plan it again
+    defer   - retried too often, park it so the student sees it is not ready"""
+    min_ch = int(os.environ.get("FAHM_MIN_CHAPTERS", "3"))
+    min_sc = int(os.environ.get("FAHM_MIN_SCENES", "9"))
+    if n_chapters >= min_ch and n_scenes >= min_sc:
+        return "ok", False
+    if text_len < int(os.environ.get("FAHM_BIG_SOURCE", "6000")):
+        return "partial", True
+    if tries < 3:
+        return "retry", False
+    return "defer", False
+
+
 def main():
     rows = sb_get(
         "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash,gen_state"
@@ -326,17 +343,52 @@ def main():
             continue
         log("lecture %s (%s)" % (row["id"][:8], row.get("title") or "untitled"))
         t0 = time.time()
-        state = row.get("gen_state") or {}
+        state = row.get("gen_state")
+        if not isinstance(state, dict):
+            state = {}  # the app writes the string "pending" here; anything not a dict is "no progress yet"
         plan, err = build(text, row.get("title"), row.get("subject"), lecture_id=row["id"], state=state, t0=t0)
         if err == "budget":
             log("  paused, will continue next run")
             continue
         if err or not plan["scenes"]:
             log("  failed: %s" % (err or "no scenes"))
-            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"status": "failed", "error": err or "no scenes"})
+            if err in ("outline_failed", "no_chapters"):
+                # The model budget is gone for today. Say so on the row instead of
+                # leaving the student in "waiting" pretending it is queued.
+                sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
+                    "status": "scheduled",
+                    "scheduled_for": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 3600)),
+                    "error": "model_budget",
+                })
+                log("  -> scheduled (model budget gone)")
+            else:
+                sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"status": "failed", "error": err or "no scenes"})
             continue
         if plan["problems"]:
             log("  gate: %d problems, first: %s" % (len(plan["problems"]), plan["problems"][0]))
+        tries = int((state or {}).get("thin_tries") or 0) + 1
+        verdict, partial = thin_verdict(len(text), len(plan["chapters"]), len(plan["scenes"]), tries)
+        if verdict != "ok":
+            log("  thin plan: %d chapters, %d scenes (source %d chars, try %d) -> %s"
+                % (len(plan["chapters"]), len(plan["scenes"]), len(text), tries, verdict))
+        if verdict == "retry":
+            # Drop the fragment and plan it again on the next run; never finalise it.
+            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
+                "status": "processing",
+                "error": "thin_plan",
+                "gen_state": {"thin_tries": tries},
+            })
+            continue
+        if verdict == "defer":
+            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {
+                "status": "scheduled",
+                "scheduled_for": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 1800)),
+                "error": "thin_plan",
+                "gen_state": None,
+            })
+            log("  -> scheduled, not finalising a fragment")
+            continue
+
         if row.get("source_hash"):
             try:
                 sb_post("/rest/v1/plan_cache?on_conflict=source_hash", [{
@@ -358,6 +410,7 @@ def main():
             "status": "audio_pending",
             "error": None,
             "gen_state": None,
+            "partial": partial,
         })
         log("  written: %d chapters, %d scenes -> audio_pending" % (len(plan["chapters"]), len(plan["scenes"])))
     return 0
