@@ -130,7 +130,12 @@ def norm_scene(raw):
     elif kind == "table" and isinstance(visual.get("table"), dict) and visual["table"].get("headers"):
         scene["visual"] = {"kind": "table", "table": visual["table"]}
     else:
-        scene["visual"] = {"kind": "statement"}
+        # A code scene whose lines are missing would leave an empty "code view" panel on
+        # the screen, which is worse than no panel: drop the promise, keep the scene.
+        if kind == "code":
+            scene["on_screen"] = [c for c in scene["on_screen"] if "code" not in c.lower()]
+        terms = re.findall(r"[A-Za-z][A-Za-z0-9_.+#-]*", narration)
+        scene["visual"] = {"kind": "statement", "label": terms[0]} if terms else {"kind": "statement"}
     return scene
 
 
