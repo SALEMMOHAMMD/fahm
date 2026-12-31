@@ -35,4 +35,9 @@ if [ ! -x "$DIR/espeak-arz/build/src/espeak-ng" ]; then
   cmake --build "$DIR/espeak-arz/build" -j4 > /dev/null
 fi
 
+# Keep the qaf on the words where it has to be heard. The voice reads ق as the Cairene
+# glottal stop unless its lexicon says otherwise, so the academic list is applied here,
+# at install time, and then verified: a cache miss must not silently revert it.
+python3 "$(dirname "$0")/qaf_words.py" --apply "$DIR"
+
 echo "tiny-voca ready in $DIR"
