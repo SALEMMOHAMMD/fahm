@@ -31,6 +31,10 @@
   .hide{display:none}
   table{border-collapse:collapse;width:100%;font-size:14px}
   td,th{border:1px solid var(--line);padding:6px 10px;text-align:right}
+  .focus{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;min-height:210px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px}
+  .focus-label{font-size:34px;font-weight:600;direction:ltr;text-align:center;line-height:1.2}
+  .focus-sub{font-size:17px;color:var(--muted);text-align:center;max-width:36ch}
+  .focus-terms{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
   pre{margin:0;background:#0f1117;color:#e6e8ee;padding:14px;border-radius:12px;overflow:auto;direction:ltr;text-align:left;font-size:13px}
 </style>
 </head>
@@ -173,20 +177,50 @@ function drawTree(tree) {
   return svg;
 }
 
+function techTerms(t) {
+  return (String(t || "").match(/[A-Za-z][A-Za-z0-9+#._-]*/g) || []).filter((w, i, a) => a.indexOf(w) === i);
+}
+
+function drawStatement(sc, why) {
+  // A scene with no drawing of its own still has to say something. The label is the
+  // thing the scene is about, and the technical terms stay in Latin letters.
+  const box = el("div", "focus");
+  const v = sc.visual || {};
+  const terms = techTerms(sc.narration);
+  const label = v.label || sc.label || terms[0] || "";
+  if (label) box.appendChild(el("div", "focus-label", label));
+  const sub = v.detail || sc.detail || (why === "code" ? "الكود مش جاهز للمشهد ده" : "");
+  if (sub) box.appendChild(el("div", "focus-sub", sub));
+  const rest = terms.filter((t) => t !== label).slice(0, 4);
+  if (rest.length) {
+    const row = el("div", "focus-terms");
+    rest.forEach((t) => row.appendChild(el("span", "chip", t)));
+    box.appendChild(row);
+  }
+  return box;
+}
+
 function renderScene() {
   const sc = lecture.scenes[scene];
   const stage = $("#stage");
   stage.innerHTML = "";
   const v = sc.visual || { kind: "statement" };
-  if (v.kind === "tree" && v.tree) stage.appendChild(drawTree(v.tree));
-  if (v.kind === "code" && v.code) { const p = el("pre"); p.textContent = (v.code.lines || []).join("\n"); stage.appendChild(p); }
+  let drew = false;
+  if (v.kind === "tree" && v.tree) { stage.appendChild(drawTree(v.tree)); drew = true; }
+  if (v.kind === "code") {
+    const lines = (v.code && v.code.lines) || [];
+    if (lines.length) { const p = el("pre"); p.textContent = lines.join("\n"); stage.appendChild(p); drew = true; }
+    else { stage.appendChild(drawStatement(sc, "code")); drew = true; }
+  }
   if (v.kind === "table" && v.table) {
+    drew = true;
     const tb = el("table"), hr = el("tr");
     (v.table.headers || []).forEach((h) => hr.appendChild(el("th", null, h)));
     tb.appendChild(hr);
     (v.table.rows || []).forEach((r) => { const tr = el("tr"); r.forEach((c) => tr.appendChild(el("td", null, c))); tb.appendChild(tr); });
     stage.appendChild(tb);
   }
+  if (!drew) stage.appendChild(drawStatement(sc));
   if ((sc.on_screen || []).length) {
     const chips = el("div");
     sc.on_screen.forEach((c) => chips.appendChild(el("span", "chip", c)));
