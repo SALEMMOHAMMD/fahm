@@ -8,7 +8,7 @@
   :root{--ink:#111318;--muted:#6b7280;--line:#e6e8ee;--bg:#fff;--accent:#1f5eff;--soft:#f6f7fb}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "IBM Plex Sans Arabic",system-ui,-apple-system,"Segoe UI",sans-serif}
-  .wrap{max-width:920px;margin:0 auto;padding:24px}
+  .wrap{max-width:1180px;margin:0 auto;padding:24px}
   h1{font-size:20px;margin:0 0 4px}
   .muted{color:var(--muted);font-size:14px}
   .card{border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0;background:#fff}
@@ -22,7 +22,7 @@
   .stage{position:relative;background:var(--soft);border-radius:20px;min-height:340px;padding:20px;display:flex;flex-direction:column;gap:14px}
   .say{font-size:21px;line-height:1.9}
   .stage:has(.slide){padding:0;overflow:visible;background:transparent;min-height:0}
-  .slide{width:100%;height:auto;object-fit:contain;display:block;border-radius:0}
+  .slide{width:100%;height:auto;aspect-ratio:16/9;background:#E7DEC9;object-fit:contain;display:block;border-radius:0}
   .stage.noimg{min-height:0;padding:28px;justify-content:center;background:transparent}
   .slide.whole{object-fit:contain;background:#faf7f0}
   @media (max-width:640px){
@@ -246,10 +246,14 @@ function renderScene() {
   if (framePath) {
     const img = el("img", "slide");
     img.alt = "";
-    img.onerror = () => { img.remove(); stage.classList.add("noimg"); };
     img.onclick = () => img.classList.toggle("whole");
     stage.appendChild(img);
-    signedUrl(framePath).then((u) => { if (u) img.src = u; else { img.remove(); stage.classList.add("noimg"); } });
+    let tries = 0;
+    const show = (u) => {
+      if (!u) { if (tries++ < 2) { signed.delete(framePath); signedUrl(framePath).then(show); return; } img.remove(); stage.classList.add("noimg"); return; }
+      img.src = u;
+    };
+    signedUrl(framePath).then(show);
   }
   let drew = false;
   if (v.kind === "tree" && v.tree) { stage.appendChild(drawTree(v.tree)); drew = true; }
@@ -304,6 +308,7 @@ function prefetchNext() {
   if (!nx) return;
   const p = nx.audio_path_opus || nx.audio_path;
   if (p && !prefetched) { prefetched = p; signedUrl(p); }
+  if (nx.image_path) signedUrl(nx.image_path);
 }
 
 function speak(text) {
