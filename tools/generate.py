@@ -39,7 +39,7 @@ HEADERS = {
 }
 
 BANNED_ARABIC = ["شجرة", "عقدة", "جذر", "مكدس", "طابور", "مصفوفة", "مؤشر", "دالة"]
-KINDS = {"tree", "code", "table", "statement"}
+KINDS = {"tree", "code", "table", "steps", "diagram", "statement"}
 
 
 def log(*parts):
@@ -129,6 +129,10 @@ def norm_scene(raw):
         scene["visual"] = {"kind": "code", "code": visual["code"]}
     elif kind == "table" and isinstance(visual.get("table"), dict) and visual["table"].get("headers"):
         scene["visual"] = {"kind": "table", "table": visual["table"]}
+    elif kind == "steps" and isinstance(visual.get("steps"), dict) and len(visual["steps"].get("items") or []) >= 2:
+        scene["visual"] = {"kind": "steps", "steps": visual["steps"]}
+    elif kind == "diagram" and isinstance(visual.get("diagram"), dict) and len(visual["diagram"].get("nodes") or []) >= 2:
+        scene["visual"] = {"kind": "diagram", "diagram": visual["diagram"]}
     else:
         # A code scene whose lines are missing would leave an empty "code view" panel on
         # the screen, which is worse than no panel: drop the promise, keep the scene.
