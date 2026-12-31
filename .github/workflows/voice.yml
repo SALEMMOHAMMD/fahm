@@ -1,6 +1,8 @@
 name: voice
 
-# Every lecture that lands in the app is silent until this runs. It picks up any
+# Two steps, in order: write the plan for a queued lecture (the deep pipeline needs
+# about fourteen model calls, which cannot fit inside an Edge Function), then voice
+# whatever is waiting. Every lecture that lands in the app is silent until this runs. It picks up any
 # lecture with status audio_pending (or audio_partial), voices the scenes that have
 # no audio yet, uploads them to the lectures bucket and flips the lecture to
 # audio_ready / audio_partial. Roughly one lecture per run; the queue drains on the
@@ -20,7 +22,7 @@ permissions:
 jobs:
   voice:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +32,15 @@ jobs:
 
       - name: Install the voice engine
         run: pip install --quiet edge-tts==7.4.3
+
+      - name: Write the plan for queued lectures
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          FAHM_PUBLISHABLE_KEY: sb_publishable_qkgSaf-53Cm04zm5AnSPZA_UJG2WbFa
+          FAHM_MAX_LECTURES: "1"
+          FAHM_MODEL_PAUSE: "4"
+        run: python tools/generate.py
 
       - name: Voice the queue
         env:
