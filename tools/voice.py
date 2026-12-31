@@ -77,26 +77,78 @@ def sb_post(path, body):
         return r.status
 
 
+def download(key):
+    url = SUPABASE_URL + "/storage/v1/object/" + BUCKET + "/" + urllib.parse.quote(key)
+    req = urllib.request.Request(url, headers={"apikey": SERVICE_KEY, "Authorization": "Bearer " + SERVICE_KEY})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return r.read()
+
+
+def delete_object(key):
+    url = SUPABASE_URL + "/storage/v1/object/" + BUCKET + "/" + urllib.parse.quote(key)
+    req = urllib.request.Request(url, headers={"apikey": SERVICE_KEY, "Authorization": "Bearer " + SERVICE_KEY}, method="DELETE")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.status
+
+
+def to_opus(blob):
+    """24 kbps mono Opus in WebM: about half the bytes of the mp3 at the same
+    speech quality. The mp3 stays as the fallback for browsers without Opus."""
+    src = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
+    dst = tempfile.NamedTemporaryFile(suffix=".webm", delete=False)
+    try:
+        src.write(blob)
+        src.close()
+        dst.close()
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", src.name, "-c:a", "libopus",
+             "-b:a", "24k", "-ac", "1", "-ar", "48000", "-application", "voip", dst.name],
+            check=True, timeout=120,
+        )
+        with open(dst.name, "rb") as fh:
+            return fh.read()
+    finally:
+        for path in (src.name, dst.name):
+            if os.path.exists(path):
+                os.unlink(path)
+
+
 def cache_lookup(key):
     """Same narration, same voice: the clip already exists, so it costs nothing."""
-    rows = sb_get("/rest/v1/audio_cache?narration_hash=eq." + key + "&select=object_key,seconds")
+    rows = sb_get("/rest/v1/audio_cache?narration_hash=eq." + key + "&select=object_key,object_key_opus,seconds")
     return rows[0] if rows else None
 
 
-def cache_save(key, object_key, seconds):
+def cache_save(key, object_key, object_key_opus, seconds):
     sb_post("/rest/v1/audio_cache", [{
         "narration_hash": key,
         "object_key": object_key,
+        "object_key_opus": object_key_opus,
         "seconds": seconds,
         "voice": VOICE,
     }])
+
+
+def ensure_opus(hit):
+    """Backfill the Opus copy for clips that were voiced before it existed."""
+    if hit.get("object_key_opus"):
+        return hit["object_key_opus"]
+    try:
+        webm = to_opus(download(hit["object_key"]))
+        key = hit["object_key"].replace(".mp3", ".webm")
+        upload(key, webm, "audio/webm")
+        sb_patch("/rest/v1/audio_cache?narration_hash=eq." + hit["narration_hash"], {"object_key_opus": key})
+        return key
+    except Exception as exc:  # noqa: BLE001
+        log("  opus backfill failed: %s" % exc)
+        return None
 
 
 def narration_key(text):
     return hashlib.sha256((VOICE + "|" + text).encode("utf-8")).hexdigest()
 
 
-def upload(key, blob):
+def upload(key, blob, content_type="audio/mpeg"):
     url = SUPABASE_URL + "/storage/v1/object/" + BUCKET + "/" + urllib.parse.quote(key)
     req = urllib.request.Request(
         url,
@@ -104,7 +156,7 @@ def upload(key, blob):
         headers={
             "apikey": SERVICE_KEY,
             "Authorization": "Bearer " + SERVICE_KEY,
-            "Content-Type": "audio/mpeg",
+            "Content-Type": content_type,
             "x-upsert": "true",
             "cache-control": "31536000",
         },
@@ -225,6 +277,29 @@ def voice_scene(text):
     return None, None
 
 
+def drop_processed_sources():
+    """The PDF is only needed until its text is stored. Upload is free; serving is
+    what costs, so once source_text exists the file goes and the bytes stop counting."""
+    try:
+        rows = sb_get(
+            "/rest/v1/lectures?select=id,source_path,source_text&source_path=not.is.null"
+            "&source_text=not.is.null&limit=20"
+        )
+    except Exception as exc:  # noqa: BLE001
+        log("source cleanup skipped: %s" % exc)
+        return
+    for row in rows:
+        if len(row.get("source_text") or "") < 200:
+            continue
+        try:
+            delete_object(row["source_path"])
+        except Exception as exc:  # noqa: BLE001
+            log("could not delete %s: %s" % (row["source_path"], exc))
+            continue
+        sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"source_path": None})
+        log("dropped source file for %s" % row["id"][:8])
+
+
 def main():
     lectures = sb_get(
         "/rest/v1/lectures?select=id,user_id,title,status,scenes"
@@ -235,6 +310,8 @@ def main():
         return 0
 
     pick_voice()
+    drop_processed_sources()
+
     budget = MAX_SCENES
     for lec in lectures:
         if budget <= 0:
@@ -260,6 +337,9 @@ def main():
             hit = cache_lookup(hash_key)
             if hit:
                 scene["audio_path"] = hit["object_key"]
+                opus_key = ensure_opus(hit)
+                if opus_key:
+                    scene["audio_path_opus"] = opus_key
                 if hit.get("seconds"):
                     scene["audio_sec"] = float(hit["seconds"])
                 sb_patch("/rest/v1/lectures?id=eq." + lec["id"], {"scenes": scenes})
@@ -272,13 +352,16 @@ def main():
                 log("  %s: could not voice, will retry next run" % scene.get("id"))
                 continue
             object_key = "audio-cache/%s.mp3" % hash_key
+            opus_key = "audio-cache/%s.webm" % hash_key
             try:
                 upload(object_key, blob)
-                cache_save(hash_key, object_key, seconds)
+                upload(opus_key, to_opus(blob), "audio/webm")
+                cache_save(hash_key, object_key, opus_key, seconds)
             except Exception as exc:  # noqa: BLE001
                 log("  %s: upload failed: %s" % (scene["id"], exc))
                 continue
             scene["audio_path"] = object_key
+            scene["audio_path_opus"] = opus_key
             if seconds:
                 scene["audio_sec"] = seconds
             sb_patch("/rest/v1/lectures?id=eq." + lec["id"], {"scenes": scenes})
