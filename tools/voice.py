@@ -222,9 +222,13 @@ def engine_text(narration):
     text = str(narration or "")
     text = MARKDOWN.sub(" ", text)
     if os.environ.get("FAHM_TTS", "edge").lower() == "tinyvoca":
-        # tiny-voca is trained on "الـ meeting" with the tatweel and on Latin English.
-        # Stripping the article and respelling English words in Arabic letters was for
-        # edge-tts; here it turns English terms into Arabic words and garbles the line.
+        # The model says English words with English phonemes, but the article welds
+        # itself to the front of them: "الـnode" comes out ʔinnoʊd ("in-node") and
+        # "الـroot" comes out iɹɹuːt, with the article's r assimilated. That is the
+        # sound of English read with Arabic syllables. The article is dropped from the
+        # TEXT THE VOICE READS only - the screen keeps it, and the English term stays
+        # Latin, which this model pronounces with English phonemes.
+        text = ARTICLE_BEFORE_LATIN.sub("", text)
         return pronounce(re.sub(r"\s+", " ", text).strip())
     text = ARTICLE_BEFORE_LATIN.sub("", text)
     for sym, spoken in SYMBOLS:
