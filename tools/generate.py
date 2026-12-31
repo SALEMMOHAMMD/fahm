@@ -20,6 +20,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
@@ -270,6 +271,16 @@ def main():
         "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash"
         "&status=eq.processing&source_text=not.is.null&order=created_at.asc&limit=%d" % MAX_LECTURES
     )
+    # A lecture deferred by yesterday's cap becomes due at the next Cairo midnight.
+    if len(rows) < MAX_LECTURES:
+        due = sb_get(
+            "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash"
+            "&status=eq.scheduled&scheduled_for=lte." + urllib.parse.quote(time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())) +
+            "&source_text=not.is.null&order=scheduled_for.asc&limit=%d" % (MAX_LECTURES - len(rows))
+        )
+        for row in due:
+            sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"status": "processing"})
+        rows += due
     if not rows:
         log("nothing queued")
         return 0
