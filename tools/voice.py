@@ -93,8 +93,9 @@ def delete_object(key):
 
 
 def to_opus(blob):
-    """24 kbps mono Opus in WebM: about half the bytes of the mp3 at the same
-    speech quality. The mp3 stays as the fallback for browsers without Opus."""
+    """Mono Opus in WebM. Tuned for music/speech (application audio), not the voip
+    profile: voip at 24 kbps is built for telephony intelligibility and makes a neural
+    voice sound harsh and hoarse, which is exactly what came out of the first run."""
     src = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
     dst = tempfile.NamedTemporaryFile(suffix=".webm", delete=False)
     try:
@@ -103,7 +104,7 @@ def to_opus(blob):
         dst.close()
         subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-i", src.name, "-c:a", "libopus",
-             "-b:a", "24k", "-ac", "1", "-ar", "48000", "-application", "voip", dst.name],
+             "-b:a", "48k", "-ac", "1", "-ar", "48000", "-application", "audio", dst.name],
             check=True, timeout=120,
         )
         with open(dst.name, "rb") as fh:
@@ -146,7 +147,8 @@ def ensure_opus(hit):
 
 
 def narration_key(text):
-    return hashlib.sha256((VOICE + "|" + text).encode("utf-8")).hexdigest()
+    tag = os.environ.get("FAHM_AUDIO_TAG", "v2")
+    return hashlib.sha256((TTS + "|" + tag + "|" + VOICE + "|" + text).encode("utf-8")).hexdigest()
 
 
 def upload(key, blob, content_type="audio/mpeg"):
@@ -192,12 +194,38 @@ ENGINE_WORDS = {
     "depth": "ديبث",
 }
 
+# Words the Egyptian front end reads wrong when they arrive undiacritised. Diacritics
+# are what the phonemiser needs; the screen keeps the plain spelling. Same word family
+# first, longest form first, so "والقيم" is not half-replaced by "القيم".
+PRONOUNCE = [
+    ("والقيم", "والقِيَم"),
+    ("القيم", "القِيَم"),
+    ("قيمها", "قِيَمها"),
+    ("قيمتهما", "قِيمتهما"),
+    ("قيمتها", "قِيمتها"),
+    ("قيمته", "قِيمته"),
+    ("قيمتين", "قِيمتَين"),
+    ("قيمة", "قِيمة"),
+]
+
+
+def pronounce(text):
+    for plain, spoken in PRONOUNCE:
+        text = re.sub(r"(?<![\u0600-\u06FF])" + plain + r"(?![\u0600-\u06FF])", spoken, text)
+    return text
+
+
 MARKDOWN = re.compile(r"[*_`#>\[\]]+")
 
 
 def engine_text(narration):
     text = str(narration or "")
     text = MARKDOWN.sub(" ", text)
+    if os.environ.get("FAHM_TTS", "edge").lower() == "tinyvoca":
+        # tiny-voca is trained on "الـ meeting" with the tatweel and on Latin English.
+        # Stripping the article and respelling English words in Arabic letters was for
+        # edge-tts; here it turns English terms into Arabic words and garbles the line.
+        return pronounce(re.sub(r"\s+", " ", text).strip())
     text = ARTICLE_BEFORE_LATIN.sub("", text)
     for sym, spoken in SYMBOLS:
         text = text.replace(sym, spoken)
@@ -236,11 +264,16 @@ def synth_tinyvoca(text, out_path, voice=None):
 
     tvn, model = tinyvoca()
     audio = tvn.speak(model, text, voice or VOICE)
+    peak = float(abs(audio).max()) if len(audio) else 0.0
+    if peak > 0:
+        audio = audio * (0.89 / peak)   # headroom: the model can overshoot and mp3 clips
     wav = out_path + ".wav"
     sf.write(wav, audio, 24000)
     try:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", wav, "-codec:a", "libmp3lame", "-b:a", "64k", out_path],
+            ["ffmpeg", "-v", "error", "-y", "-i", wav,
+             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+             "-ar", "24000", "-codec:a", "libmp3lame", "-b:a", "96k", out_path],
             check=True, timeout=120,
         )
     finally:
