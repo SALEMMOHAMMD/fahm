@@ -28,6 +28,7 @@ SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 FUNCTION_URL = os.environ.get("FAHM_FUNCTION_URL", SUPABASE_URL + "/functions/v1/explain")
 PUBLISHABLE_KEY = os.environ.get("FAHM_PUBLISHABLE_KEY", "")
 MAX_LECTURES = int(os.environ.get("FAHM_MAX_LECTURES", "2"))
+BUDGET = float(os.environ.get("FAHM_BUDGET_SEC", "0"))  # 0 = no limit
 PAUSE = float(os.environ.get("FAHM_MODEL_PAUSE", "6"))
 CHAPTER_TRIES = int(os.environ.get("FAHM_CHAPTER_TRIES", "2"))
 
@@ -218,36 +219,69 @@ def gate(chapters, scenes):
     return problems
 
 
-def build(text, title, subject):
-    out = step({"text": text, "step": "outline", "title": title, "subject": subject})
-    if not out:
-        return None, "outline_failed"
-    raw = parse(out.get("text")) or {}
-    chapters = []
-    for i, c in enumerate(raw.get("chapters") or []):
-        chapters.append({
-            "id": str(c.get("id") or ("c%d" % (i + 1))),
-            "title": str(c.get("title") or ""),
-            "summary": str(c.get("summary") or ""),
-            "kind": "talk" if str(c.get("kind")).lower() == "talk" else "visual",
-        })
-    chapters = chapters[:6]
+def build(text, title, subject, lecture_id=None, state=None, t0=None):
+    """Resumable: chapters already written are kept in the row's gen_state, so a
+    run that runs out of wall clock continues where it stopped instead of starting over."""
+    state = state or {}
+    chapters = state.get("chapters") or []
     if not chapters:
-        return None, "no_chapters"
-    log("  outline: %d chapters" % len(chapters))
+        out = step({"text": text, "step": "outline", "title": title, "subject": subject})
+        if not out:
+            return None, "outline_failed"
+        raw = parse(out.get("text")) or {}
+        for i, c in enumerate(raw.get("chapters") or []):
+            chapters.append({
+                "id": str(c.get("id") or ("c%d" % (i + 1))),
+                "title": str(c.get("title") or ""),
+                "summary": str(c.get("summary") or ""),
+                "kind": "talk" if str(c.get("kind")).lower() == "talk" else "visual",
+            })
+        chapters = chapters[:6]
+        if not chapters:
+            return None, "no_chapters"
+        state["chapters"] = chapters
+        if lecture_id:
+            sb_patch("/rest/v1/lectures?id=eq." + lecture_id, {"gen_state": state})
+        log("  outline: %d chapters" % len(chapters))
+    else:
+        log("  resuming with %d chapters" % len(chapters))
 
-    qout = step({"text": text, "step": "questions", "chapters": chapters})
-    questions = (parse((qout or {}).get("text") or "") or {}).get("questions") or []
-    log("  questions: %d" % len(questions))
+    questions = state.get("questions") or []
+    if not questions:
+        qout = step({"text": text, "step": "questions", "chapters": chapters})
+        questions = (parse((qout or {}).get("text") or "") or {}).get("questions") or []
+        state["questions"] = questions
+        if lecture_id:
+            sb_patch("/rest/v1/lectures?id=eq." + lecture_id, {"gen_state": state})
+        log("  questions: %d" % len(questions))
 
-    scenes, terms = [], []
+    done = state.get("scenes_by_chapter") or {}
+    terms = state.get("terms") or []
     for ch in chapters:
+        if done.get(ch["id"]):
+            log("  %s: already written (%d scenes)" % (ch["id"], len(done[ch["id"]])))
+            continue
+        if BUDGET and t0 and (time.time() - t0) > BUDGET:
+            log("  out of budget, saving progress")
+            state["scenes_by_chapter"] = done
+            state["terms"] = terms
+            if lecture_id:
+                sb_patch("/rest/v1/lectures?id=eq." + lecture_id, {"gen_state": state})
+            return None, "budget"
         got, t = write_chapter(text, ch, title, subject)
-        for s in got:
-            s["chapter_id"] = ch["id"]
-        scenes += got
+        for x in got:
+            x["chapter_id"] = ch["id"]
+        done[ch["id"]] = got
         terms += t
+        state["scenes_by_chapter"] = done
+        state["terms"] = terms
+        if lecture_id:
+            sb_patch("/rest/v1/lectures?id=eq." + lecture_id, {"gen_state": state})
         log("  %s (%s): %d scenes" % (ch["id"], ch.get("kind"), len(got)))
+
+    scenes = []
+    for ch in chapters:
+        scenes += done.get(ch["id"], [])
 
     scenes = [dict(s, id="s%d" % (i + 1)) for i, s in enumerate(scenes)]
     seen, uniq = set(), []
@@ -268,13 +302,13 @@ def build(text, title, subject):
 
 def main():
     rows = sb_get(
-        "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash"
-        "&status=eq.processing&source_text=not.is.null&order=created_at.asc&limit=%d" % MAX_LECTURES
+        "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash,gen_state"
+        "&status=in.(waiting,processing)&source_text=not.is.null&order=created_at.asc&limit=%d" % MAX_LECTURES
     )
     # A lecture deferred by yesterday's cap becomes due at the next Cairo midnight.
     if len(rows) < MAX_LECTURES:
         due = sb_get(
-            "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash"
+            "/rest/v1/lectures?select=id,user_id,title,subject,source_text,source_hash,gen_state"
             "&status=eq.scheduled&scheduled_for=lte." + urllib.parse.quote(time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())) +
             "&source_text=not.is.null&order=scheduled_for.asc&limit=%d" % (MAX_LECTURES - len(rows))
         )
@@ -291,7 +325,12 @@ def main():
             sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"status": "failed", "error": "no text"})
             continue
         log("lecture %s (%s)" % (row["id"][:8], row.get("title") or "untitled"))
-        plan, err = build(text, row.get("title"), row.get("subject"))
+        t0 = time.time()
+        state = row.get("gen_state") or {}
+        plan, err = build(text, row.get("title"), row.get("subject"), lecture_id=row["id"], state=state, t0=t0)
+        if err == "budget":
+            log("  paused, will continue next run")
+            continue
         if err or not plan["scenes"]:
             log("  failed: %s" % (err or "no scenes"))
             sb_patch("/rest/v1/lectures?id=eq." + row["id"], {"status": "failed", "error": err or "no scenes"})
@@ -318,6 +357,7 @@ def main():
             "terms": plan["terms"],
             "status": "audio_pending",
             "error": None,
+            "gen_state": None,
         })
         log("  written: %d chapters, %d scenes -> audio_pending" % (len(plan["chapters"]), len(plan["scenes"])))
     return 0
