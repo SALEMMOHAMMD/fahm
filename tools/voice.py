@@ -372,6 +372,13 @@ def main():
             time.sleep(PAUSE)
 
         voiced = sum(1 for s in scenes if s.get("audio_path"))
+        seconds_total = sum(float(s.get("audio_sec") or 0) for s in scenes)
+        if voiced == len(scenes) and seconds_total < 60:
+            # A lecture nobody can sit through is not finished. Say why, in a code the
+            # app can turn into an Arabic line, instead of marking it ready.
+            sb_patch("/rest/v1/lectures?id=eq." + lec["id"], {"status": "failed", "error": "too_short", "scenes": scenes})
+            log("lecture %s -> failed (too_short: %.0fs of audio)" % (lec["id"], seconds_total))
+            continue
         if voiced == len(scenes):
             status = "audio_ready"
         elif voiced > 0:
