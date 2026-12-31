@@ -30,8 +30,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install the voice engine
-        run: pip install --quiet edge-tts==7.4.3
+      - name: Install the voice engines
+        run: |
+          pip install --quiet edge-tts==7.4.3 soundfile
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Cache the Egyptian voice model
+        uses: actions/cache@v4
+        with:
+          path: ~/tiny-voca
+          key: tiny-voca-arzcs-v1
+
+      - name: Fetch the Egyptian voice model
+        run: bash tools/setup_voice.sh
 
       - name: Write the plan for queued lectures
         env:
@@ -46,7 +57,9 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          FAHM_VOICE: ar-EG-SalmaNeural,ar-EG-ShakirNeural
+          FAHM_TTS: tinyvoca
+          FAHM_TINYVOCA_DIR: /home/runner/tiny-voca
+          FAHM_VOICE: arzcs_male
           FAHM_MAX_LECTURES: "3"
           FAHM_MAX_SCENES: "40"
         run: python tools/voice.py
