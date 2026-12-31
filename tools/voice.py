@@ -33,7 +33,8 @@ import urllib.request
 
 SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
-VOICES = [v.strip() for v in os.environ.get("FAHM_VOICE", "ar-EG-SalmaNeural,ar-EG-ShakirNeural").split(",") if v.strip()]
+DEFAULT_VOICES = "arzcs_male" if os.environ.get("FAHM_TTS", "edge").lower() == "tinyvoca" else "ar-EG-SalmaNeural,ar-EG-ShakirNeural"
+VOICES = [v.strip() for v in os.environ.get("FAHM_VOICE", DEFAULT_VOICES).split(",") if v.strip()]
 VOICE = VOICES[0]  # chosen for the whole lecture in pick_voice()
 BUCKET = "lectures"
 MAX_LECTURES = int(os.environ.get("FAHM_MAX_LECTURES", "3"))
@@ -206,7 +207,50 @@ def engine_text(narration):
     return text
 
 
+TTS = os.environ.get("FAHM_TTS", "edge").lower()
+TV_DIR = os.environ.get("FAHM_TINYVOCA_DIR", "/opt/tiny-voca")
+_TV = {}
+
+
+def tinyvoca():
+    """Load the Egyptian code-switching model once per run. Its phonemiser needs the
+    patched espeak-ng build and the phonemiser data that ship with the model."""
+    if _TV:
+        return _TV["tvn"], _TV["model"]
+    import sys
+
+    os.environ.setdefault("ARZ_ESPEAK_ROOT", os.path.join(TV_DIR, "espeak-arz", "build"))
+    os.environ.setdefault("DIZIONE_DATA", os.path.join(TV_DIR, "phonemizer"))
+    sys.path.insert(0, os.path.join(TV_DIR, "code"))
+    import tiny_voca_neural as tvn  # noqa: E402
+
+    model = tvn.load(os.path.join(TV_DIR, "tiny-voca-neural-egyptian-code-switching.pt"))
+    _TV["tvn"], _TV["model"] = tvn, model
+    return tvn, model
+
+
+def synth_tinyvoca(text, out_path, voice=None):
+    """Same contract as the edge-tts path: an mp3 at out_path. The model speaks
+    Egyptian Arabic with the English terms left in Latin, which is the whole point."""
+    import soundfile as sf
+
+    tvn, model = tinyvoca()
+    audio = tvn.speak(model, text, voice or VOICE)
+    wav = out_path + ".wav"
+    sf.write(wav, audio, 24000)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", wav, "-codec:a", "libmp3lame", "-b:a", "64k", out_path],
+            check=True, timeout=120,
+        )
+    finally:
+        if os.path.exists(wav):
+            os.unlink(wav)
+
+
 def synth(text, out_path, voice=None):
+    if TTS == "tinyvoca":
+        return synth_tinyvoca(text, out_path, voice)
     import asyncio
 
     import edge_tts
