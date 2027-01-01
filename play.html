@@ -352,6 +352,41 @@ function tabs() {
         body.appendChild(card);
       });
     }],
+    ["اسأل المحاضرة", () => {
+      const box = el("div", "card");
+      const q = el("textarea");
+      q.placeholder = "اسأل أي حاجة في المحاضرة…";
+      q.rows = 2;
+      q.style.cssText = "width:100%;font:inherit;border:1px solid var(--line);border-radius:12px;padding:10px 12px;resize:vertical";
+      const go = el("button", "primary", "اسأل");
+      go.style.marginTop = "10px";
+      const out = el("div");
+      out.style.marginTop = "12px";
+      const ask = async () => {
+        const text = (q.value || "").trim();
+        if (!text) return;
+        go.disabled = true; go.textContent = "بيفكر…";
+        out.innerHTML = "";
+        try {
+          const r = await fetch(URL_ + "/functions/v1/ask", {
+            method: "POST",
+            headers: { apikey: KEY_, Authorization: "Bearer " + (session || KEY_), "Content-Type": "application/json" },
+            body: JSON.stringify({ text: lecture.source_text || "", title: lecture.title || "", question: text }),
+          });
+          const j = await r.json();
+          if (j.ok) { out.appendChild(el("div", "say", j.answer)); }
+          else if (j.error === "no_source") { out.appendChild(el("div", "muted", "المحاضرة دي مفيهاش نص محفوظ، فمفيش حاجة أسألها عنها.")); }
+          else { out.appendChild(el("div", "muted", "مش قادر أجاوب دلوقتي (" + (j.error || r.status) + ").")); }
+        } catch (e) {
+          out.appendChild(el("div", "muted", "النت قطع. جرب تاني."));
+        }
+        go.disabled = false; go.textContent = "اسأل";
+      };
+      go.onclick = ask;
+      q.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); };
+      box.appendChild(q); box.appendChild(go); box.appendChild(out);
+      body.appendChild(box);
+    }],
     ["المصطلحات", () => {
       const card = el("div", "card kv");
       (lecture.terms || []).forEach((t) => {
