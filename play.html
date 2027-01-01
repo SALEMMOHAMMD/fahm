@@ -387,6 +387,96 @@ function tabs() {
       box.appendChild(q); box.appendChild(go); box.appendChild(out);
       body.appendChild(box);
     }],
+    ["خريطة ذهنية", () => {
+      const box = el("div", "card");
+      const out = el("div");
+      const again = el("button", null, "حدّث");
+      again.style.marginTop = "10px";
+      const draw = (j) => {
+        out.innerHTML = "";
+        (j.branches || []).forEach((b) => {
+          const row = el("div");
+          row.style.cssText = "border-right:4px solid var(--accent);background:var(--soft);border-radius:12px;padding:10px 14px;margin:10px 0";
+          const h = el("strong", null, b.label);
+          h.style.display = "block";
+          row.appendChild(h);
+          (b.children || []).forEach((c) => {
+            const li = el("div", "muted", "• " + c);
+            li.style.marginRight = "12px";
+            row.appendChild(li);
+          });
+          out.appendChild(row);
+        });
+      };
+      const run = async () => {
+        again.disabled = true;
+        out.innerHTML = "";
+        out.appendChild(el("div", "muted", "بترسم الخريطة من المحاضرة…"));
+        try {
+          const r = await fetch(URL_ + "/functions/v1/study", {
+            method: "POST",
+            headers: { apikey: KEY_, Authorization: "Bearer " + (session || KEY_), "Content-Type": "application/json" },
+            body: JSON.stringify({ op: "mindmap", text: lecture.source_text || "", title: lecture.title || "" }),
+          });
+          const j = await r.json();
+          if (j.ok) { lecture._map = j; draw(j); }
+          else if (j.error === "no_source") { out.innerHTML = ""; out.appendChild(el("div", "muted", "المحاضرة دي مفيهاش نص محفوظ.")); }
+          else { out.innerHTML = ""; out.appendChild(el("div", "muted", "مش قادر أعمل الخريطة دلوقتي (" + (j.error || r.status) + ").")); }
+        } catch (e) {
+          out.innerHTML = "";
+          out.appendChild(el("div", "muted", "النت قطع. جرب تاني."));
+        }
+        again.disabled = false;
+      };
+      again.onclick = run;
+      box.appendChild(out); box.appendChild(again);
+      body.appendChild(box);
+      if (lecture._map) { draw(lecture._map); } else { run(); }
+    }],
+    ["كروت مراجعة", () => {
+      const box = el("div", "card");
+      const out = el("div");
+      const again = el("button", null, "حدّث");
+      again.style.marginTop = "10px";
+      const draw = (j) => {
+        out.innerHTML = "";
+        (j.cards || []).forEach((c, i) => {
+          const card = el("div");
+          card.style.cssText = "border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0;cursor:pointer";
+          const q = el("div", null, (i + 1) + ". " + c.q);
+          const a = el("div", "muted", c.a);
+          a.style.cssText = "display:none;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)";
+          card.appendChild(q); card.appendChild(a);
+          card.onclick = () => { a.style.display = a.style.display === "none" ? "block" : "none"; };
+          out.appendChild(card);
+        });
+        out.appendChild(el("div", "muted", "دوس على أي كارت تشوف الإجابة."));
+      };
+      const run = async () => {
+        again.disabled = true;
+        out.innerHTML = "";
+        out.appendChild(el("div", "muted", "بيكتب الكروت من المحاضرة…"));
+        try {
+          const r = await fetch(URL_ + "/functions/v1/study", {
+            method: "POST",
+            headers: { apikey: KEY_, Authorization: "Bearer " + (session || KEY_), "Content-Type": "application/json" },
+            body: JSON.stringify({ op: "flashcards", text: lecture.source_text || "", title: lecture.title || "" }),
+          });
+          const j = await r.json();
+          if (j.ok) { lecture._cards = j; draw(j); }
+          else if (j.error === "no_source") { out.innerHTML = ""; out.appendChild(el("div", "muted", "المحاضرة دي مفيهاش نص محفوظ.")); }
+          else { out.innerHTML = ""; out.appendChild(el("div", "muted", "مش قادر أعمل الكروت دلوقتي (" + (j.error || r.status) + ").")); }
+        } catch (e) {
+          out.innerHTML = "";
+          out.appendChild(el("div", "muted", "النت قطع. جرب تاني."));
+        }
+        again.disabled = false;
+      };
+      again.onclick = run;
+      box.appendChild(out); box.appendChild(again);
+      body.appendChild(box);
+      if (lecture._cards) { draw(lecture._cards); } else { run(); }
+    }],
     ["المصطلحات", () => {
       const card = el("div", "card kv");
       (lecture.terms || []).forEach((t) => {
